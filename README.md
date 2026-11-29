@@ -1,3 +1,4 @@
+Melik Buğra Kara 250541110
 # YMH219-ChatApp
 
 TCP/IP tabanlı, asenkron çalışan, çoklu oda ve özel mesaj destekli **Sunucu–İstemci Sohbet Uygulaması**.
