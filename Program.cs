@@ -6,7 +6,7 @@ namespace ChatApp
         ///  The main entry point for the application.
         /// </summary>
         [STAThread]
-        static void Main(string[] args)
+        static void Main()
         {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (_, e) =>
@@ -31,9 +31,7 @@ namespace ChatApp
             };
 
             ApplicationConfiguration.Initialize();
-
-            bool openServerTab = args.Any(a => a.Equals("--server", StringComparison.OrdinalIgnoreCase));
-            Application.Run(new Form1(openServerTab));
+            Application.Run(new Form1());
         }
     }
 }

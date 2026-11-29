@@ -1,6 +1,6 @@
 using System.Net.Sockets;
 using System.Text;
-using ChatApp.Models;
+using ChatCore;
 
 namespace ChatApp.Networking
 {
@@ -31,7 +31,7 @@ namespace ChatApp.Networking
 
             host = (host ?? string.Empty).Trim();
             username = (username ?? string.Empty).Trim();
-            string normalizedRoom = ChatServer.NormalizeRoomName(room);
+            string normalizedRoom = ChatMessage.NormalizeRoomName(room);
 
             if (string.IsNullOrWhiteSpace(host))
                 throw new ArgumentException("Sunucu IP adresi boş olamaz.", nameof(host));
@@ -73,14 +73,10 @@ namespace ChatApp.Networking
                 ChatMessage? firstMsg = ChatMessage.Deserialize(firstLine);
 
                 if (firstMsg is null)
-                {
                     throw new IOException("Sunucudan geçerli yanıt alınamadı.");
-                }
 
                 if (firstMsg.Type == MessageType.Error)
-                {
                     throw new InvalidOperationException(firstMsg.Content);
-                }
 
                 _tcpClient = tcpClient;
                 _reader = reader;
@@ -94,7 +90,7 @@ namespace ChatApp.Networking
                 CurrentRoom = string.IsNullOrWhiteSpace(firstMsg.Room) ? normalizedRoom : firstMsg.Room;
                 IsConnected = true;
 
-                ConnectionStateChanged?.Invoke(true, $"{host}:{port} sunucusuna bağlanıldı ({CurrentRoom})");
+                ConnectionStateChanged?.Invoke(true, $"{host}:{port} ({CurrentRoom})");
                 MessageReceived?.Invoke(firstMsg);
 
                 _receiveTask = Task.Run(() => ReceiveLoopAsync(_cts.Token));
@@ -152,7 +148,7 @@ namespace ChatApp.Networking
             if (!IsConnected)
                 return;
 
-            string normalized = ChatServer.NormalizeRoomName(newRoom);
+            string normalized = ChatMessage.NormalizeRoomName(newRoom);
             if (string.Equals(normalized, CurrentRoom, StringComparison.OrdinalIgnoreCase))
                 return;
 
@@ -165,7 +161,7 @@ namespace ChatApp.Networking
             }).ConfigureAwait(false);
         }
 
-        public async Task DisconnectAsync(string reason = "Bağlantı kullanıcı tarafından kesildi.")
+        public async Task DisconnectAsync(string reason = "Bağlantı kesildi.")
         {
             if (!IsConnected && _tcpClient is null)
                 return;
@@ -186,7 +182,7 @@ namespace ChatApp.Networking
                 }
                 catch
                 {
-                    // Ignore errors when notifying disconnect.
+                    // Ignore send error while disconnecting.
                 }
             }
 
@@ -270,7 +266,7 @@ namespace ChatApp.Networking
             }
             catch (IOException)
             {
-                disconnectReason = "Sunucu ile ağ bağlantısı koptu.";
+                disconnectReason = "Sunucu ile bağlantı koptu.";
             }
             catch (SocketException ex)
             {
