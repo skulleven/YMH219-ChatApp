@@ -5,7 +5,7 @@
         /// <summary>
         ///  Required designer variable.
         /// </summary>
-        private System.ComponentModel.IContainer components = null;
+        private System.ComponentModel.IContainer? components = null;
 
         /// <summary>
         ///  Clean up any resources being used.
@@ -30,8 +30,10 @@
         {
             components = new System.ComponentModel.Container();
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(800, 450);
-            Text = "Form1";
+            ClientSize = new Size(1020, 680);
+            MinimumSize = new Size(900, 580);
+            StartPosition = FormStartPosition.CenterScreen;
+            Text = "YMH219 ChatApp - TCP/IP Sohbet Uygulaması";
         }
 
         #endregion
