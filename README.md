@@ -70,8 +70,7 @@ dotnet run --project ChatApp.csproj
 
 ## Ekran Görüntüleri
 
-![Sunucu Uygulaması](docs/screenshots/server-app.png)
+<img width="914" height="580" alt="image" src="https://github.com/user-attachments/assets/ec39da13-0186-4e40-ba43-24752344e960" />
+<img width="1106" height="610" alt="image" src="https://github.com/user-attachments/assets/7c343514-46eb-480d-85e9-6b85a6cf9b40" />
+<img width="1856" height="959" alt="image" src="https://github.com/user-attachments/assets/88ab3ee6-cc82-4b44-bfe0-5b691d8a28b0" />
 
-![İstemci Sohbet Arayüzü](docs/screenshots/client-chat.png)
-
-![İkinci İstemci ve Özel Mesaj](docs/screenshots/client-pm.png)
