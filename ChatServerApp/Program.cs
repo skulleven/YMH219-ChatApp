@@ -9,8 +9,15 @@ namespace ChatServerApp
 
         private static async Task<int> Main(string[] args)
         {
-            Console.OutputEncoding = Encoding.UTF8;
-            Console.InputEncoding = Encoding.UTF8;
+            try
+            {
+                Console.OutputEncoding = Encoding.UTF8;
+                Console.InputEncoding = Encoding.UTF8;
+            }
+            catch (Exception ex)
+            {
+                WriteLineSafe($"[UYARI] Konsol UTF-8 kodlaması ayarlanamadı: {ex.Message}");
+            }
 
             string configPath = args.Length > 0 ? args[0] : ServerConfig.DefaultConfigPath;
             ServerConfig config;
@@ -26,6 +33,8 @@ namespace ChatServerApp
             }
 
             var history = new ChatHistoryService();
+            history.ErrorOccurred += err => WriteLineSafe($"[UYARI] {err}");
+
             if (config.SaveLogsToFile && !string.IsNullOrWhiteSpace(config.LogFilePath))
             {
                 try
@@ -56,13 +65,15 @@ namespace ChatServerApp
                 shutdownCts.Cancel();
             };
 
+            var localIps = ChatServer.GetLocalIPv4Addresses(err => WriteLineSafe($"[UYARI] {err}"));
+
             WriteLineSafe("============================================================");
             WriteLineSafe("  TCP/IP Sohbet Sunucusu (Console)");
             WriteLineSafe($"  Ayar Dosyası : {Path.GetFileName(configPath)}");
             WriteLineSafe($"  Bind / Port  : {config.BindAddress}:{config.Port}");
             WriteLineSafe($"  Odalar       : {string.Join(", ", config.GetNormalizedRooms())}");
             WriteLineSafe($"  Maks İstemci : {config.MaxClients}");
-            WriteLineSafe($"  Yerel IP     : {string.Join(", ", ChatServer.GetLocalIPv4Addresses())}");
+            WriteLineSafe($"  Yerel IP     : {string.Join(", ", localIps)}");
             WriteLineSafe("============================================================");
             WriteLineSafe("Komutlar: clients | say <mesaj> | kick <kullanici> | save [dosya] | help | exit");
             WriteLineSafe("");
@@ -85,10 +96,18 @@ namespace ChatServerApp
             }
             catch (OperationCanceledException)
             {
-                // Graceful shutdown triggered.
+                // Kullanıcı veya Ctrl+C ile güvenli kapatma tetiklendi.
             }
 
-            await server.StopAsync();
+            try
+            {
+                await server.StopAsync();
+            }
+            catch (Exception ex)
+            {
+                WriteLineSafe($"[HATA] Sunucu durdurulurken hata oluştu: {ex.Message}");
+            }
+
             await Task.WhenAny(inputTask, Task.Delay(500));
             return 0;
         }
@@ -110,6 +129,16 @@ namespace ChatServerApp
                 {
                     break;
                 }
+                catch (IOException ex)
+                {
+                    WriteLineSafe($"[HATA] Konsol girişi okunamadı: {ex.Message}");
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    WriteLineSafe($"[HATA] Komut satırı okunurken beklenmeyen hata oluştu: {ex.Message}");
+                    break;
+                }
 
                 if (input is null)
                     break;
@@ -122,59 +151,59 @@ namespace ChatServerApp
                 string cmd = parts[0].ToLowerInvariant();
                 string arg = parts.Length > 1 ? parts[1].Trim() : string.Empty;
 
-                switch (cmd)
+                try
                 {
-                    case "clients":
-                    case "list":
-                        PrintClientsTable(server.GetConnectedClients());
-                        break;
+                    switch (cmd)
+                    {
+                        case "clients":
+                        case "list":
+                            PrintClientsTable(server.GetConnectedClients());
+                            break;
 
-                    case "say":
-                        if (string.IsNullOrWhiteSpace(arg))
-                            WriteLineSafe("Kullanım: say <duyuru mesajı>");
-                        else
-                            await server.BroadcastAnnouncementAsync(arg);
-                        break;
+                        case "say":
+                            if (string.IsNullOrWhiteSpace(arg))
+                                WriteLineSafe("Kullanım: say <duyuru mesajı>");
+                            else
+                                await server.BroadcastAnnouncementAsync(arg);
+                            break;
 
-                    case "kick":
-                        if (string.IsNullOrWhiteSpace(arg))
-                            WriteLineSafe("Kullanım: kick <kullanıcı_adı>");
-                        else
-                            await server.KickClientAsync(arg);
-                        break;
+                        case "kick":
+                            if (string.IsNullOrWhiteSpace(arg))
+                                WriteLineSafe("Kullanım: kick <kullanıcı_adı>");
+                            else
+                                await server.KickClientAsync(arg);
+                            break;
 
-                    case "save":
-                        string filePath = string.IsNullOrWhiteSpace(arg)
-                            ? Path.Combine(AppContext.BaseDirectory, $"sunucu-gunlugu-{DateTime.Now:yyyyMMdd-HHmmss}.txt")
-                            : arg;
-                        try
-                        {
+                        case "save":
+                            string filePath = string.IsNullOrWhiteSpace(arg)
+                                ? Path.Combine(AppContext.BaseDirectory, $"sunucu-gunlugu-{DateTime.Now:yyyyMMdd-HHmmss}.txt")
+                                : arg;
                             await history.ExportToFileAsync(filePath, $"TCP Sohbet Sunucusu Günlüğü ({config.BindAddress}:{config.Port})");
                             WriteLineSafe($"Günlük kaydedildi: {filePath}");
-                        }
-                        catch (Exception ex)
-                        {
-                            WriteLineSafe($"[HATA] Günlük kaydedilemedi: {ex.Message}");
-                        }
-                        break;
+                            break;
 
-                    case "help":
-                        WriteLineSafe("Komutlar:");
-                        WriteLineSafe("  clients            - Bağlı istemcileri tablo halinde listeler");
-                        WriteLineSafe("  say <mesaj>        - Tüm istemcilere sunucu duyurusu gönderir");
-                        WriteLineSafe("  kick <kullanici>   - Belirtilen istemcinin bağlantısını keser");
-                        WriteLineSafe("  save [dosya_yolu]  - Sunucu günlüğünü dosyaya kaydeder");
-                        WriteLineSafe("  exit / quit        - Sunucuyu güvenli şekilde kapatır");
-                        break;
+                        case "help":
+                            WriteLineSafe("Komutlar:");
+                            WriteLineSafe("  clients            - Bağlı istemcileri tablo halinde listeler");
+                            WriteLineSafe("  say <mesaj>        - Tüm istemcilere sunucu duyurusu gönderir");
+                            WriteLineSafe("  kick <kullanici>   - Belirtilen istemcinin bağlantısını keser");
+                            WriteLineSafe("  save [dosya_yolu]  - Sunucu günlüğünü dosyaya kaydeder");
+                            WriteLineSafe("  exit / quit        - Sunucuyu güvenli şekilde kapatır");
+                            break;
 
-                    case "exit":
-                    case "quit":
-                        shutdownCts.Cancel();
-                        return;
+                        case "exit":
+                        case "quit":
+                            shutdownCts.Cancel();
+                            return;
 
-                    default:
-                        WriteLineSafe($"Bilinmeyen komut: '{cmd}'. Yardım için 'help' yazın.");
-                        break;
+                        default:
+                            WriteLineSafe($"Bilinmeyen komut: '{cmd}'. Yardım için 'help' yazın.");
+                            break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriteLineSafe($"[HATA] '{cmd}' komutu çalıştırılırken hata oluştu: {ex.Message}");
                 }
             }
         }

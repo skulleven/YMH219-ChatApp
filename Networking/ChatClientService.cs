@@ -70,10 +70,9 @@ namespace ChatApp.Networking
 
                 using var responseCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 string? firstLine = await reader.ReadLineAsync(responseCts.Token).ConfigureAwait(false);
-                ChatMessage? firstMsg = ChatMessage.Deserialize(firstLine);
 
-                if (firstMsg is null)
-                    throw new IOException("Sunucudan geçerli yanıt alınamadı.");
+                if (!ChatMessage.TryDeserialize(firstLine, out ChatMessage? firstMsg, out string? parseError) || firstMsg is null)
+                    throw new IOException($"Sunucudan geçerli yanıt alınamadı: {parseError ?? "Bağlantı erken kapandı."}");
 
                 if (firstMsg.Type == MessageType.Error)
                     throw new InvalidOperationException(firstMsg.Content);
@@ -103,18 +102,39 @@ namespace ChatApp.Networking
             catch (SocketException ex)
             {
                 CleanupSocketResources(tcpClient);
-                throw new IOException($"Sunucuya ulaşılamadı ({host}:{port}): {ex.Message}", ex);
+                string message = ex.SocketErrorCode switch
+                {
+                    SocketError.ConnectionRefused => $"Bağlantı reddedildi ({host}:{port}). Sunucunun çalıştığından ve IP/Port bilgilerinin doğru olduğundan emin olun.",
+                    SocketError.HostNotFound => $"Sunucu adresi bulunamadı ('{host}'). IP adresini veya ana bilgisayar adını kontrol edin.",
+                    SocketError.NetworkUnreachable or SocketError.HostUnreachable => $"Ağ üzerinden sunucuya ({host}:{port}) ulaşılamıyor. Ağ bağlantınızı kontrol edin.",
+                    SocketError.TimedOut => $"Sunucu ({host}:{port}) yanıt vermedi (bağlantı zaman aşımı).",
+                    _ => $"Sunucuya bağlanılamadı ({host}:{port}, {ex.SocketErrorCode}): {ex.Message}"
+                };
+                throw new IOException(message, ex);
             }
-            catch
+            catch (IOException ex)
+            {
+                CleanupSocketResources(tcpClient);
+                throw new IOException($"Sunucu ile iletişim kurulamadı ({host}:{port}): {ex.Message}", ex);
+            }
+            catch (InvalidOperationException)
             {
                 CleanupSocketResources(tcpClient);
                 throw;
+            }
+            catch (Exception ex)
+            {
+                CleanupSocketResources(tcpClient);
+                throw new IOException($"Bağlantı sırasında beklenmeyen hata oluştu ({host}:{port}): {ex.Message}", ex);
             }
         }
 
         public async Task SendRoomMessageAsync(string content)
         {
-            if (!IsConnected || string.IsNullOrWhiteSpace(content))
+            if (!IsConnected)
+                throw new InvalidOperationException("Mesaj göndermek için önce sunucuya bağlanmalısınız.");
+
+            if (string.IsNullOrWhiteSpace(content))
                 return;
 
             await SendMessageAsync(new ChatMessage
@@ -129,7 +149,10 @@ namespace ChatApp.Networking
 
         public async Task SendPrivateMessageAsync(string recipient, string content)
         {
-            if (!IsConnected || string.IsNullOrWhiteSpace(recipient) || string.IsNullOrWhiteSpace(content))
+            if (!IsConnected)
+                throw new InvalidOperationException("Özel mesaj göndermek için önce sunucuya bağlanmalısınız.");
+
+            if (string.IsNullOrWhiteSpace(recipient) || string.IsNullOrWhiteSpace(content))
                 return;
 
             await SendMessageAsync(new ChatMessage
@@ -146,7 +169,7 @@ namespace ChatApp.Networking
         public async Task ChangeRoomAsync(string newRoom)
         {
             if (!IsConnected)
-                return;
+                throw new InvalidOperationException("Oda değiştirmek için önce sunucuya bağlanmalısınız.");
 
             string normalized = ChatMessage.NormalizeRoomName(newRoom);
             if (string.Equals(normalized, CurrentRoom, StringComparison.OrdinalIgnoreCase))
@@ -180,15 +203,15 @@ namespace ChatApp.Networking
                         Timestamp = DateTime.Now
                     }).ConfigureAwait(false);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Ignore send error while disconnecting.
+                    ErrorOccurred?.Invoke($"Çıkış bildirimi gönderilemedi: {ex.Message}");
                 }
             }
 
             IsConnected = false;
 
-            try { _cts?.Cancel(); } catch { }
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             DisposeConnectionResources();
 
             if (_receiveTask is not null && Task.CurrentId != _receiveTask.Id)
@@ -197,9 +220,13 @@ namespace ChatApp.Networking
                 {
                     await Task.WhenAny(_receiveTask, Task.Delay(1000)).ConfigureAwait(false);
                 }
-                catch
+                catch (OperationCanceledException)
                 {
-                    // Ignore task cancellation.
+                    // Bağlantı kapatılırken normal iptal.
+                }
+                catch (Exception ex)
+                {
+                    ErrorOccurred?.Invoke($"Dinleme görevi kapatılırken hata oluştu: {ex.Message}");
                 }
             }
 
@@ -221,15 +248,29 @@ namespace ChatApp.Networking
             try
             {
                 if (_writer is null)
-                    return;
+                    throw new InvalidOperationException("Sunucu bağlantısı kapalı.");
 
                 await _writer.WriteLineAsync(payload).ConfigureAwait(false);
                 await _writer.FlushAsync().ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            catch (IOException ex)
             {
-                ErrorOccurred?.Invoke($"Mesaj gönderilemedi: {ex.Message}");
+                ErrorOccurred?.Invoke($"Mesaj gönderilemedi (ağ bağlantısı kesildi): {ex.Message}");
                 _ = Task.Run(() => DisconnectAsync("Sunucu bağlantısı kesildi."));
+            }
+            catch (SocketException ex)
+            {
+                ErrorOccurred?.Invoke($"Mesaj gönderilemedi (soket hatası - {ex.SocketErrorCode}): {ex.Message}");
+                _ = Task.Run(() => DisconnectAsync("Sunucu bağlantısı kesildi."));
+            }
+            catch (ObjectDisposedException)
+            {
+                ErrorOccurred?.Invoke("Mesaj gönderilemedi: Bağlantı kapatılmış.");
+                _ = Task.Run(() => DisconnectAsync("Sunucu bağlantısı kapatıldı."));
+            }
+            catch (Exception ex)
+            {
+                ErrorOccurred?.Invoke($"Mesaj gönderilirken beklenmeyen hata oluştu: {ex.Message}");
             }
             finally
             {
@@ -248,9 +289,11 @@ namespace ChatApp.Networking
                     if (line is null)
                         break;
 
-                    ChatMessage? message = ChatMessage.Deserialize(line);
-                    if (message is null)
+                    if (!ChatMessage.TryDeserialize(line, out ChatMessage? message, out string? parseError) || message is null)
+                    {
+                        ErrorOccurred?.Invoke($"Sunucudan gelen mesaj okunamadı: {parseError}");
                         continue;
+                    }
 
                     if (message.Type == MessageType.System && !string.IsNullOrWhiteSpace(message.Room))
                     {
@@ -264,13 +307,13 @@ namespace ChatApp.Networking
             {
                 disconnectReason = "Bağlantı kesildi.";
             }
-            catch (IOException)
+            catch (IOException ex)
             {
-                disconnectReason = "Sunucu ile bağlantı koptu.";
+                disconnectReason = $"Sunucu ile bağlantı koptu: {ex.Message}";
             }
             catch (SocketException ex)
             {
-                disconnectReason = $"Ağ hatası ({ex.SocketErrorCode}): Bağlantı koptu.";
+                disconnectReason = $"Ağ hatası ({ex.SocketErrorCode}): {ex.Message}";
             }
             catch (ObjectDisposedException)
             {
@@ -295,11 +338,11 @@ namespace ChatApp.Networking
 
         private void DisposeConnectionResources()
         {
-            try { _writer?.Dispose(); } catch { }
-            try { _reader?.Dispose(); } catch { }
-            try { _tcpClient?.Close(); } catch { }
-            try { _tcpClient?.Dispose(); } catch { }
-            try { _cts?.Dispose(); } catch { }
+            try { _writer?.Dispose(); } catch (Exception) { }
+            try { _reader?.Dispose(); } catch (Exception) { }
+            try { _tcpClient?.Close(); } catch (Exception) { }
+            try { _tcpClient?.Dispose(); } catch (Exception) { }
+            try { _cts?.Dispose(); } catch (Exception) { }
 
             _writer = null;
             _reader = null;
@@ -309,16 +352,16 @@ namespace ChatApp.Networking
 
         private static void CleanupSocketResources(TcpClient tcpClient)
         {
-            try { tcpClient.Close(); } catch { }
-            try { tcpClient.Dispose(); } catch { }
+            try { tcpClient.Close(); } catch (Exception) { }
+            try { tcpClient.Dispose(); } catch (Exception) { }
         }
 
         public void Dispose()
         {
             IsConnected = false;
-            try { _cts?.Cancel(); } catch { }
+            try { _cts?.Cancel(); } catch (Exception) { }
             DisposeConnectionResources();
-            _writeLock.Dispose();
+            try { _writeLock.Dispose(); } catch (Exception) { }
         }
     }
 }

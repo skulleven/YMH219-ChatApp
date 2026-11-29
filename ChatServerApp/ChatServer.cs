@@ -42,11 +42,11 @@ namespace ChatServerApp
 
             public void Dispose()
             {
-                try { Writer.Dispose(); } catch { }
-                try { Reader.Dispose(); } catch { }
-                try { TcpClient.Close(); } catch { }
-                try { TcpClient.Dispose(); } catch { }
-                WriteLock.Dispose();
+                try { Writer.Dispose(); } catch (Exception) { }
+                try { Reader.Dispose(); } catch (Exception) { }
+                try { TcpClient.Close(); } catch (Exception) { }
+                try { TcpClient.Dispose(); } catch (Exception) { }
+                try { WriteLock.Dispose(); } catch (Exception) { }
             }
         }
 
@@ -72,7 +72,7 @@ namespace ChatServerApp
                 .ToList();
         }
 
-        public static List<string> GetLocalIPv4Addresses()
+        public static List<string> GetLocalIPv4Addresses(Action<string>? onError = null)
         {
             var addresses = new List<string> { "127.0.0.1" };
             try
@@ -94,9 +94,13 @@ namespace ChatServerApp
                     }
                 }
             }
-            catch
+            catch (NetworkInformationException ex)
             {
-                // Fallback to loopback if interface enumeration fails.
+                onError?.Invoke($"Yerel ağ arayüzleri okunamadı, yalnızca 127.0.0.1 kullanılacak: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                onError?.Invoke($"Yerel IP adresleri tespit edilirken hata oluştu: {ex.Message}");
             }
 
             return addresses;
@@ -108,7 +112,7 @@ namespace ChatServerApp
                 throw new InvalidOperationException("Sunucu zaten çalışıyor.");
 
             if (config.Port < 1 || config.Port > 65535)
-                throw new ArgumentOutOfRangeException(nameof(config), "Port numarası 1 ile 65535 arasında olmalıdır.");
+                throw new ArgumentOutOfRangeException(nameof(config), $"Port numarası ({config.Port}) 1 ile 65535 arasında olmalıdır.");
 
             _activeConfig = config;
             IPAddress bindIp = config.ResolveBindIpAddress();
@@ -125,12 +129,29 @@ namespace ChatServerApp
                 _cts.Dispose();
                 _cts = null;
                 _listener = null;
-                throw new InvalidOperationException($"Port {config.Port} dinlenemedi: {ex.Message}", ex);
+
+                string reason = ex.SocketErrorCode switch
+                {
+                    SocketError.AddressAlreadyInUse => $"Port {config.Port} başka bir uygulama tarafından kullanılıyor.",
+                    SocketError.AccessDenied => $"Port {config.Port} dinleme izni reddedildi (farklı bir port seçin veya yönetici olarak çalıştırın).",
+                    SocketError.AddressNotAvailable => $"Belirtilen BindAddress ({config.BindAddress}) bu bilgisayarda geçerli değil.",
+                    _ => $"Port {config.Port} dinlenemedi ({ex.SocketErrorCode}): {ex.Message}"
+                };
+
+                throw new InvalidOperationException(reason, ex);
+            }
+            catch (Exception ex)
+            {
+                _cts.Dispose();
+                _cts = null;
+                _listener = null;
+                throw new InvalidOperationException($"Sunucu başlatılırken beklenmeyen hata oluştu: {ex.Message}", ex);
             }
 
             IsRunning = true;
             RunningStateChanged?.Invoke(true);
-            Log($"Sunucu başlatıldı ({config.BindAddress}:{config.Port}). Maksimum istemci: {config.MaxClients}. Yerel IP: {string.Join(", ", GetLocalIPv4Addresses())}");
+            var localIps = GetLocalIPv4Addresses(err => Log($"[UYARI] {err}"));
+            Log($"Sunucu başlatıldı ({config.BindAddress}:{config.Port}). Maksimum istemci: {config.MaxClients}. Yerel IP: {string.Join(", ", localIps)}");
 
             _acceptLoopTask = Task.Run(() => AcceptClientsLoopAsync(_cts.Token));
             return Task.CompletedTask;
@@ -144,16 +165,46 @@ namespace ChatServerApp
             IsRunning = false;
             Log("Sunucu durduruluyor...");
 
-            await BroadcastAsync(new ChatMessage
+            try
             {
-                Type = MessageType.System,
-                Sender = "Sunucu",
-                Content = "Sunucu kapatıldı. Bağlantınız sonlandırılıyor.",
-                Timestamp = DateTime.Now
-            }).ConfigureAwait(false);
+                await BroadcastAsync(new ChatMessage
+                {
+                    Type = MessageType.System,
+                    Sender = "Sunucu",
+                    Content = "Sunucu kapatıldı. Bağlantınız sonlandırılıyor.",
+                    Timestamp = DateTime.Now
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log($"[UYARI] İstemcilere kapanış bildirimi gönderilirken hata oluştu: {ex.Message}");
+            }
 
-            try { _cts?.Cancel(); } catch { }
-            try { _listener?.Stop(); } catch { }
+            try
+            {
+                _cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // CancellationTokenSource zaten serbest bırakılmış.
+            }
+            catch (Exception ex)
+            {
+                Log($"[UYARI] İptal sinyali gönderilirken hata oluştu: {ex.Message}");
+            }
+
+            try
+            {
+                _listener?.Stop();
+            }
+            catch (SocketException ex)
+            {
+                Log($"[UYARI] TCP dinleyici durdurulurken soket hatası oluştu: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                Log($"[UYARI] TCP dinleyici durdurulurken hata oluştu: {ex.Message}");
+            }
 
             foreach (var kvp in _clients.ToArray())
             {
@@ -169,9 +220,13 @@ namespace ChatServerApp
                 {
                     await Task.WhenAny(_acceptLoopTask, Task.Delay(1500)).ConfigureAwait(false);
                 }
-                catch
+                catch (OperationCanceledException)
                 {
-                    // Ignore cancellation errors during shutdown.
+                    // Kapanış sırasında normal iptal.
+                }
+                catch (Exception ex)
+                {
+                    Log($"[UYARI] Dinleme döngüsü kapatılırken hata oluştu: {ex.Message}");
                 }
             }
 
@@ -187,25 +242,42 @@ namespace ChatServerApp
 
         public async Task BroadcastAnnouncementAsync(string text)
         {
-            if (!IsRunning || string.IsNullOrWhiteSpace(text))
+            if (!IsRunning)
+                throw new InvalidOperationException("Sunucu çalışmadığı için duyuru gönderilemez.");
+
+            if (string.IsNullOrWhiteSpace(text))
                 return;
 
-            var msg = new ChatMessage
+            try
             {
-                Type = MessageType.System,
-                Sender = "Sunucu",
-                Content = $"[DUYURU] {text.Trim()}",
-                Timestamp = DateTime.Now
-            };
+                var msg = new ChatMessage
+                {
+                    Type = MessageType.System,
+                    Sender = "Sunucu",
+                    Content = $"[DUYURU] {text.Trim()}",
+                    Timestamp = DateTime.Now
+                };
 
-            await BroadcastAsync(msg).ConfigureAwait(false);
-            Log($"Duyuru gönderildi: {text.Trim()}");
+                await BroadcastAsync(msg).ConfigureAwait(false);
+                Log($"Duyuru gönderildi: {text.Trim()}");
+            }
+            catch (Exception ex)
+            {
+                Log($"[HATA] Duyuru gönderilirken hata oluştu: {ex.Message}");
+                throw;
+            }
         }
 
         public async Task KickClientAsync(string username)
         {
-            if (!_clients.TryGetValue(username, out var client))
+            if (string.IsNullOrWhiteSpace(username))
                 return;
+
+            if (!_clients.TryGetValue(username.Trim(), out var client))
+            {
+                Log($"[UYARI] Çıkarılmak istenen '{username}' kullanıcısı bağlı değil.");
+                return;
+            }
 
             try
             {
@@ -217,13 +289,13 @@ namespace ChatServerApp
                     Timestamp = DateTime.Now
                 }).ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore if socket already closed.
+                Log($"[UYARI] '{client.Info.Username}' istemcisine çıkış bildirimi gönderilemedi: {ex.Message}");
             }
 
             client.Dispose();
-            Log($"İstemci çıkarıldı: {username}");
+            Log($"İstemci çıkarıldı: {client.Info.Username}");
         }
 
         private async Task AcceptClientsLoopAsync(CancellationToken cancellationToken)
@@ -248,9 +320,13 @@ namespace ChatServerApp
                     Log($"Dinleyici kapatıldı ({ex.SocketErrorCode}).");
                     break;
                 }
+                catch (SocketException ex)
+                {
+                    Log($"[HATA] Yeni istemci kabul edilirken soket hatası ({ex.SocketErrorCode}): {ex.Message}");
+                }
                 catch (Exception ex)
                 {
-                    Log($"İstemci kabul hatası: {ex.Message}");
+                    Log($"[HATA] İstemci kabul hatası: {ex.Message}");
                 }
             }
         }
@@ -261,10 +337,17 @@ namespace ChatServerApp
             string remoteIp = "Bilinmiyor";
             int remotePort = 0;
 
-            if (tcpClient.Client.RemoteEndPoint is IPEndPoint endPoint)
+            try
             {
-                remoteIp = endPoint.Address.MapToIPv4().ToString();
-                remotePort = endPoint.Port;
+                if (tcpClient.Client.RemoteEndPoint is IPEndPoint endPoint)
+                {
+                    remoteIp = endPoint.Address.MapToIPv4().ToString();
+                    remotePort = endPoint.Port;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"[UYARI] İstemci uç nokta bilgisi alınamadı: {ex.Message}");
             }
 
             try
@@ -277,6 +360,7 @@ namespace ChatServerApp
                 {
                     await SendRawErrorAsync(writer, $"Sunucu dolu (maksimum {_activeConfig.MaxClients} istemci).").ConfigureAwait(false);
                     tcpClient.Close();
+                    Log($"[UYARI] Bağlantı reddedildi ({remoteIp}:{remotePort}): Sunucu kapasitesi dolu ({_activeConfig.MaxClients}).");
                     return;
                 }
 
@@ -284,12 +368,12 @@ namespace ChatServerApp
                 handshakeCts.CancelAfter(TimeSpan.FromSeconds(10));
 
                 string? joinLine = await reader.ReadLineAsync(handshakeCts.Token).ConfigureAwait(false);
-                ChatMessage? joinMsg = ChatMessage.Deserialize(joinLine);
-
-                if (joinMsg is null || joinMsg.Type != MessageType.Join || string.IsNullOrWhiteSpace(joinMsg.Sender))
+                if (!ChatMessage.TryDeserialize(joinLine, out ChatMessage? joinMsg, out string? parseError) ||
+                    joinMsg is null || joinMsg.Type != MessageType.Join || string.IsNullOrWhiteSpace(joinMsg.Sender))
                 {
                     await SendRawErrorAsync(writer, "Geçersiz bağlantı isteği. Geçerli bir kullanıcı adı girin.").ConfigureAwait(false);
                     tcpClient.Close();
+                    Log($"[UYARI] Geçersiz el sıkışma isteği ({remoteIp}:{remotePort}): {parseError ?? "Eksik kullanıcı adı"}");
                     return;
                 }
 
@@ -318,6 +402,7 @@ namespace ChatServerApp
                 {
                     await SendRawErrorAsync(writer, $"'{username}' kullanıcı adı zaten kullanımda.").ConfigureAwait(false);
                     candidate.Dispose();
+                    Log($"[UYARI] Aynı kullanıcı adı reddedildi: {username} ({remoteIp}:{remotePort})");
                     return;
                 }
 
@@ -351,9 +436,11 @@ namespace ChatServerApp
                     if (line is null)
                         break;
 
-                    ChatMessage? message = ChatMessage.Deserialize(line);
-                    if (message is null)
+                    if (!ChatMessage.TryDeserialize(line, out ChatMessage? message, out string? msgError) || message is null)
+                    {
+                        Log($"[UYARI] {connectedClient.Info.Username} istemcisinden bozuk mesaj alındı: {msgError}");
                         continue;
+                    }
 
                     message.Sender = connectedClient.Info.Username;
                     message.Timestamp = DateTime.Now;
@@ -364,25 +451,32 @@ namespace ChatServerApp
                     await ProcessClientMessageAsync(connectedClient, message).ConfigureAwait(false);
                 }
             }
+            catch (OperationCanceledException) when (!serverToken.IsCancellationRequested)
+            {
+                Log($"[UYARI] Bağlantı el sıkışma zaman aşımına uğradı ({remoteIp}:{remotePort}).");
+            }
             catch (OperationCanceledException)
             {
-                // Normal shutdown or handshake timeout.
+                // Sunucu kapanışı nedeniyle iptal edildi.
             }
-            catch (IOException)
+            catch (IOException ex)
             {
-                // Client disconnected unexpectedly.
+                string label = connectedClient?.Info.Username ?? $"{remoteIp}:{remotePort}";
+                Log($"[UYARI] İstemci bağlantısı beklenmedik şekilde koptu ({label}): {ex.Message}");
             }
-            catch (SocketException)
+            catch (SocketException ex)
             {
-                // Network error on client socket.
+                string label = connectedClient?.Info.Username ?? $"{remoteIp}:{remotePort}";
+                Log($"[UYARI] İstemci soket hatası ({label}, {ex.SocketErrorCode}): {ex.Message}");
             }
             catch (ObjectDisposedException)
             {
-                // Socket disposed during kick or shutdown.
+                // İstemci çıkarıldığı veya sunucu kapatıldığı için soket kapatıldı.
             }
             catch (Exception ex)
             {
-                Log($"İstemci hatası ({remoteIp}:{remotePort}): {ex.Message}");
+                string label = connectedClient?.Info.Username ?? $"{remoteIp}:{remotePort}";
+                Log($"[HATA] İstemci işlenirken beklenmeyen hata ({label}): {ex.Message}");
             }
             finally
             {
@@ -400,133 +494,154 @@ namespace ChatServerApp
 
                         if (IsRunning)
                         {
-                            await BroadcastToRoomAsync(room, new ChatMessage
+                            try
                             {
-                                Type = MessageType.System,
-                                Sender = "Sunucu",
-                                Room = room,
-                                Content = $"{username} sohbetten ayrıldı.",
-                                Timestamp = DateTime.Now
-                            }).ConfigureAwait(false);
+                                await BroadcastToRoomAsync(room, new ChatMessage
+                                {
+                                    Type = MessageType.System,
+                                    Sender = "Sunucu",
+                                    Room = room,
+                                    Content = $"{username} sohbetten ayrıldı.",
+                                    Timestamp = DateTime.Now
+                                }).ConfigureAwait(false);
 
-                            await BroadcastUserListAsync().ConfigureAwait(false);
+                                await BroadcastUserListAsync().ConfigureAwait(false);
+                            }
+                            catch (Exception ex)
+                            {
+                                Log($"[UYARI] Ayrılma bildirimi yayınlanırken hata oluştu ({username}): {ex.Message}");
+                            }
                         }
                     }
                 }
                 else
                 {
-                    try { tcpClient.Dispose(); } catch { }
+                    try { tcpClient.Dispose(); } catch (Exception) { }
                 }
             }
         }
 
         private async Task ProcessClientMessageAsync(ConnectedClient senderClient, ChatMessage message)
         {
-            switch (message.Type)
+            try
             {
-                case MessageType.RoomMessage:
+                switch (message.Type)
                 {
-                    if (string.IsNullOrWhiteSpace(message.Content))
-                        return;
-
-                    message.Room = senderClient.Info.Room;
-                    message.Content = message.Content.Trim();
-                    Log($"[{message.Room}] {senderClient.Info.Username}: {message.Content}");
-                    await BroadcastToRoomAsync(message.Room, message).ConfigureAwait(false);
-                    break;
-                }
-
-                case MessageType.PrivateMessage:
-                {
-                    string targetName = message.Recipient?.Trim() ?? string.Empty;
-                    string content = message.Content?.Trim() ?? string.Empty;
-
-                    if (string.IsNullOrWhiteSpace(targetName) || string.IsNullOrWhiteSpace(content))
-                        return;
-
-                    if (string.Equals(targetName, senderClient.Info.Username, StringComparison.OrdinalIgnoreCase))
+                    case MessageType.RoomMessage:
                     {
-                        await SafeSendAsync(senderClient, new ChatMessage
-                        {
-                            Type = MessageType.Error,
-                            Sender = "Sunucu",
-                            Content = "Kendinize özel mesaj gönderemezsiniz.",
-                            Timestamp = DateTime.Now
-                        }).ConfigureAwait(false);
-                        return;
+                        if (string.IsNullOrWhiteSpace(message.Content))
+                            return;
+
+                        message.Room = senderClient.Info.Room;
+                        message.Content = message.Content.Trim();
+                        Log($"[{message.Room}] {senderClient.Info.Username}: {message.Content}");
+                        await BroadcastToRoomAsync(message.Room, message).ConfigureAwait(false);
+                        break;
                     }
 
-                    if (!_clients.TryGetValue(targetName, out var targetClient))
+                    case MessageType.PrivateMessage:
                     {
-                        await SafeSendAsync(senderClient, new ChatMessage
+                        string targetName = message.Recipient?.Trim() ?? string.Empty;
+                        string content = message.Content?.Trim() ?? string.Empty;
+
+                        if (string.IsNullOrWhiteSpace(targetName) || string.IsNullOrWhiteSpace(content))
+                            return;
+
+                        if (string.Equals(targetName, senderClient.Info.Username, StringComparison.OrdinalIgnoreCase))
                         {
-                            Type = MessageType.Error,
-                            Sender = "Sunucu",
-                            Content = $"'{targetName}' kullanıcısı çevrimiçi değil.",
+                            await SafeSendAsync(senderClient, new ChatMessage
+                            {
+                                Type = MessageType.Error,
+                                Sender = "Sunucu",
+                                Content = "Kendinize özel mesaj gönderemezsiniz.",
+                                Timestamp = DateTime.Now
+                            }).ConfigureAwait(false);
+                            return;
+                        }
+
+                        if (!_clients.TryGetValue(targetName, out var targetClient))
+                        {
+                            await SafeSendAsync(senderClient, new ChatMessage
+                            {
+                                Type = MessageType.Error,
+                                Sender = "Sunucu",
+                                Content = $"'{targetName}' kullanıcısı çevrimiçi değil.",
+                                Timestamp = DateTime.Now
+                            }).ConfigureAwait(false);
+                            return;
+                        }
+
+                        var pm = new ChatMessage
+                        {
+                            Type = MessageType.PrivateMessage,
+                            Sender = senderClient.Info.Username,
+                            Recipient = targetClient.Info.Username,
+                            Room = senderClient.Info.Room,
+                            Content = content,
                             Timestamp = DateTime.Now
-                        }).ConfigureAwait(false);
-                        return;
+                        };
+
+                        await SafeSendAsync(targetClient, pm).ConfigureAwait(false);
+                        await SafeSendAsync(senderClient, pm).ConfigureAwait(false);
+                        Log($"[ÖZEL] {pm.Sender} -> {pm.Recipient}: {pm.Content}");
+                        break;
                     }
 
-                    var pm = new ChatMessage
+                    case MessageType.ChangeRoom:
                     {
-                        Type = MessageType.PrivateMessage,
-                        Sender = senderClient.Info.Username,
-                        Recipient = targetClient.Info.Username,
-                        Room = senderClient.Info.Room,
-                        Content = content,
-                        Timestamp = DateTime.Now
-                    };
+                        string fallbackRoom = _activeConfig.GetNormalizedRooms()[0];
+                        string newRoom = ChatMessage.NormalizeRoomName(message.Room, fallbackRoom);
+                        string oldRoom = senderClient.Info.Room;
 
-                    await SafeSendAsync(targetClient, pm).ConfigureAwait(false);
-                    await SafeSendAsync(senderClient, pm).ConfigureAwait(false);
-                    Log($"[ÖZEL] {pm.Sender} -> {pm.Recipient}: {pm.Content}");
-                    break;
+                        if (string.Equals(oldRoom, newRoom, StringComparison.OrdinalIgnoreCase))
+                            return;
+
+                        senderClient.Info.Room = newRoom;
+                        Log($"Oda değişikliği: {senderClient.Info.Username} ({oldRoom} -> {newRoom})");
+                        NotifyClientsChanged();
+
+                        await BroadcastToRoomAsync(oldRoom, new ChatMessage
+                        {
+                            Type = MessageType.System,
+                            Sender = "Sunucu",
+                            Room = oldRoom,
+                            Content = $"{senderClient.Info.Username} {oldRoom} odasından ayrıldı.",
+                            Timestamp = DateTime.Now
+                        }).ConfigureAwait(false);
+
+                        await SafeSendAsync(senderClient, new ChatMessage
+                        {
+                            Type = MessageType.System,
+                            Sender = "Sunucu",
+                            Room = newRoom,
+                            Content = $"{newRoom} odasına katıldınız.",
+                            Timestamp = DateTime.Now
+                        }).ConfigureAwait(false);
+
+                        await BroadcastToRoomAsync(newRoom, new ChatMessage
+                        {
+                            Type = MessageType.System,
+                            Sender = "Sunucu",
+                            Room = newRoom,
+                            Content = $"{senderClient.Info.Username} {newRoom} odasına katıldı.",
+                            Timestamp = DateTime.Now
+                        }, excludeUsername: senderClient.Info.Username).ConfigureAwait(false);
+
+                        await BroadcastUserListAsync().ConfigureAwait(false);
+                        break;
+                    }
                 }
-
-                case MessageType.ChangeRoom:
+            }
+            catch (Exception ex)
+            {
+                Log($"[HATA] Mesaj işlenirken hata oluştu ({senderClient.Info.Username}): {ex.Message}");
+                await SafeSendAsync(senderClient, new ChatMessage
                 {
-                    string fallbackRoom = _activeConfig.GetNormalizedRooms()[0];
-                    string newRoom = ChatMessage.NormalizeRoomName(message.Room, fallbackRoom);
-                    string oldRoom = senderClient.Info.Room;
-
-                    if (string.Equals(oldRoom, newRoom, StringComparison.OrdinalIgnoreCase))
-                        return;
-
-                    senderClient.Info.Room = newRoom;
-                    Log($"Oda değişikliği: {senderClient.Info.Username} ({oldRoom} -> {newRoom})");
-                    NotifyClientsChanged();
-
-                    await BroadcastToRoomAsync(oldRoom, new ChatMessage
-                    {
-                        Type = MessageType.System,
-                        Sender = "Sunucu",
-                        Room = oldRoom,
-                        Content = $"{senderClient.Info.Username} {oldRoom} odasından ayrıldı.",
-                        Timestamp = DateTime.Now
-                    }).ConfigureAwait(false);
-
-                    await SafeSendAsync(senderClient, new ChatMessage
-                    {
-                        Type = MessageType.System,
-                        Sender = "Sunucu",
-                        Room = newRoom,
-                        Content = $"{newRoom} odasına katıldınız.",
-                        Timestamp = DateTime.Now
-                    }).ConfigureAwait(false);
-
-                    await BroadcastToRoomAsync(newRoom, new ChatMessage
-                    {
-                        Type = MessageType.System,
-                        Sender = "Sunucu",
-                        Room = newRoom,
-                        Content = $"{senderClient.Info.Username} {newRoom} odasına katıldı.",
-                        Timestamp = DateTime.Now
-                    }, excludeUsername: senderClient.Info.Username).ConfigureAwait(false);
-
-                    await BroadcastUserListAsync().ConfigureAwait(false);
-                    break;
-                }
+                    Type = MessageType.Error,
+                    Sender = "Sunucu",
+                    Content = $"Mesajınız işlenirken sunucu hatası oluştu: {ex.Message}",
+                    Timestamp = DateTime.Now
+                }).ConfigureAwait(false);
             }
         }
 
@@ -571,19 +686,23 @@ namespace ChatServerApp
             await BroadcastAsync(listMsg).ConfigureAwait(false);
         }
 
-        private static async Task SafeSendAsync(ConnectedClient client, ChatMessage message)
+        private async Task SafeSendAsync(ConnectedClient client, ChatMessage message)
         {
             try
             {
                 await client.SendAsync(message).ConfigureAwait(false);
             }
-            catch
+            catch (ObjectDisposedException)
             {
-                // Ignore send failures; read loop handles disconnect cleanup.
+                // İstemci soketi kapatılmış.
+            }
+            catch (Exception ex)
+            {
+                Log($"[UYARI] '{client.Info.Username}' istemcisine mesaj gönderilemedi: {ex.Message}");
             }
         }
 
-        private static async Task SendRawErrorAsync(StreamWriter writer, string errorText)
+        private async Task SendRawErrorAsync(StreamWriter writer, string errorText)
         {
             try
             {
@@ -597,9 +716,9 @@ namespace ChatServerApp
                 await writer.WriteLineAsync(err.Serialize()).ConfigureAwait(false);
                 await writer.FlushAsync().ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore write error on closing socket.
+                Log($"[UYARI] İstemciye hata paketi gönderilemedi: {ex.Message}");
             }
         }
 
@@ -615,8 +734,8 @@ namespace ChatServerApp
 
         public void Dispose()
         {
-            try { _cts?.Cancel(); } catch { }
-            try { _listener?.Stop(); } catch { }
+            try { _cts?.Cancel(); } catch (Exception) { }
+            try { _listener?.Stop(); } catch (Exception) { }
             foreach (var kvp in _clients.ToArray())
             {
                 if (_clients.TryRemove(kvp.Key, out var client))
@@ -624,8 +743,7 @@ namespace ChatServerApp
                     client.Dispose();
                 }
             }
-            _cts?.Dispose();
+            try { _cts?.Dispose(); } catch (Exception) { }
         }
     }
 }
-

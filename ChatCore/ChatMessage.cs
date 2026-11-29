@@ -45,21 +45,58 @@ namespace ChatCore
 
         public string Serialize()
         {
-            return JsonSerializer.Serialize(this, JsonOptions);
+            try
+            {
+                return JsonSerializer.Serialize(this, JsonOptions);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"Mesaj JSON formatına dönüştürülemedi: {ex.Message}", ex);
+            }
         }
 
         public static ChatMessage? Deserialize(string? json)
         {
+            TryDeserialize(json, out ChatMessage? message, out _);
+            return message;
+        }
+
+        public static bool TryDeserialize(string? json, out ChatMessage? message, out string? errorMessage)
+        {
+            message = null;
+            errorMessage = null;
+
             if (string.IsNullOrWhiteSpace(json))
-                return null;
+            {
+                errorMessage = "Boş mesaj paketi alındı.";
+                return false;
+            }
 
             try
             {
-                return JsonSerializer.Deserialize<ChatMessage>(json, JsonOptions);
+                message = JsonSerializer.Deserialize<ChatMessage>(json, JsonOptions);
+                if (message is null)
+                {
+                    errorMessage = "Mesaj paketi çözümlenemedi (boş içerik).";
+                    return false;
+                }
+
+                return true;
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
-                return null;
+                errorMessage = $"Geçersiz JSON mesaj biçimi: {ex.Message}";
+                return false;
+            }
+            catch (NotSupportedException ex)
+            {
+                errorMessage = $"Desteklenmeyen mesaj biçimi: {ex.Message}";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = $"Mesaj çözümlenirken beklenmeyen hata oluştu: {ex.Message}";
+                return false;
             }
         }
 
@@ -77,4 +114,3 @@ namespace ChatCore
         }
     }
 }
-

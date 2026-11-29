@@ -294,6 +294,7 @@ namespace ChatApp
             _client.MessageReceived += msg => RunOnUi(() => HandleIncomingMessage(msg));
             _client.ConnectionStateChanged += (connected, info) => RunOnUi(() => UpdateConnectedUiState(connected, info));
             _client.ErrorOccurred += err => RunOnUi(() => AppendSystemLine($"[HATA] {err}"));
+            _history.ErrorOccurred += err => RunOnUi(() => AppendSystemLine($"[UYARI] {err}"));
         }
 
         public void ConfigureDefaults(string host, int port, string username, string room = "#genel")
@@ -313,6 +314,17 @@ namespace ChatApp
             string username = _txtUsername.Text.Trim();
             string room = _cmbRoom.Text.Trim();
 
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                MessageBox.Show(
+                    "Lütfen sunucu IP adresini girin (ör. 127.0.0.1).",
+                    "Eksik IP Adresi",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                _txtIp.Focus();
+                return;
+            }
+
             if (!int.TryParse(_txtPort.Text.Trim(), out int port) || port < 1 || port > 65535)
             {
                 MessageBox.Show(
@@ -320,6 +332,7 @@ namespace ChatApp
                     "Geçersiz Port",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
+                _txtPort.Focus();
                 return;
             }
 
@@ -327,7 +340,7 @@ namespace ChatApp
             {
                 MessageBox.Show(
                     "Bağlanmak için bir kullanıcı adı girmelisiniz.",
-                    "Eksik Bilgi",
+                    "Eksik Kullanıcı Adı",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
                 _txtUsername.Focus();
@@ -341,6 +354,18 @@ namespace ChatApp
             {
                 await _client.ConnectAsync(host, port, username, room);
                 _txtMessage.Focus();
+            }
+            catch (TimeoutException ex)
+            {
+                UpdateConnectedUiState(false, "Bağlantı zaman aşımına uğradı");
+                AppendSystemLine($"[HATA] {ex.Message}");
+                MessageBox.Show(ex.Message, "Bağlantı Zaman Aşımı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch (InvalidOperationException ex)
+            {
+                UpdateConnectedUiState(false, "Bağlantı reddedildi");
+                AppendSystemLine($"[HATA] {ex.Message}");
+                MessageBox.Show(ex.Message, "Bağlantı Reddedildi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             catch (Exception ex)
             {
@@ -363,6 +388,11 @@ namespace ChatApp
             catch (Exception ex)
             {
                 AppendSystemLine($"[HATA] Bağlantı kesilirken hata oluştu: {ex.Message}");
+                MessageBox.Show(
+                    $"Bağlantı kesilirken hata oluştu:\n{ex.Message}",
+                    "Bağlantı Hatası",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
             }
         }
 
@@ -406,13 +436,27 @@ namespace ChatApp
 
         private async void BtnConnect_Click(object? sender, EventArgs e)
         {
-            await ConnectNowAsync();
+            try
+            {
+                await ConnectNowAsync();
+            }
+            catch (Exception ex)
+            {
+                AppendSystemLine($"[HATA] Bağlantı işlemi sırasında beklenmeyen hata: {ex.Message}");
+            }
         }
 
         private async void BtnDisconnect_Click(object? sender, EventArgs e)
         {
-            _btnDisconnect.Enabled = false;
-            await DisconnectNowAsync();
+            try
+            {
+                _btnDisconnect.Enabled = false;
+                await DisconnectNowAsync();
+            }
+            catch (Exception ex)
+            {
+                AppendSystemLine($"[HATA] Bağlantı kesme işlemi sırasında beklenmeyen hata: {ex.Message}");
+            }
         }
 
         private async void BtnSwitchRoom_Click(object? sender, EventArgs e)
@@ -422,7 +466,10 @@ namespace ChatApp
 
             string targetRoom = _cmbRoom.Text.Trim();
             if (string.IsNullOrWhiteSpace(targetRoom))
+            {
+                MessageBox.Show("Lütfen geçmek istediğiniz oda adını girin.", "Eksik Oda Adı", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
+            }
 
             try
             {
@@ -431,6 +478,7 @@ namespace ChatApp
             catch (Exception ex)
             {
                 AppendSystemLine($"[HATA] Oda değiştirilemedi: {ex.Message}");
+                MessageBox.Show($"Oda değiştirilemedi:\n{ex.Message}", "Oda Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -463,42 +511,50 @@ namespace ChatApp
             catch (Exception ex)
             {
                 AppendSystemLine($"[HATA] Mesaj gönderilemedi: {ex.Message}");
+                MessageBox.Show($"Mesaj gönderilemedi:\n{ex.Message}", "Gönderim Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private void LstUsers_DoubleClick(object? sender, EventArgs e)
         {
-            if (_lstUsers.SelectedItem is not string entry)
-                return;
-
-            string username = ExtractUsername(entry);
-            if (string.Equals(username, _client.Username, StringComparison.OrdinalIgnoreCase))
+            try
             {
-                _cmbRecipient.SelectedItem = EveryoneTarget;
-                return;
+                if (_lstUsers.SelectedItem is not string entry)
+                    return;
+
+                string username = ExtractUsername(entry);
+                if (string.Equals(username, _client.Username, StringComparison.OrdinalIgnoreCase))
+                {
+                    _cmbRecipient.SelectedItem = EveryoneTarget;
+                    return;
+                }
+
+                if (_cmbRecipient.Items.Contains(username))
+                {
+                    _cmbRecipient.SelectedItem = username;
+                    _txtMessage.Focus();
+                }
             }
-
-            if (_cmbRecipient.Items.Contains(username))
+            catch (Exception ex)
             {
-                _cmbRecipient.SelectedItem = username;
-                _txtMessage.Focus();
+                AppendSystemLine($"[HATA] Kullanıcı seçilirken hata oluştu: {ex.Message}");
             }
         }
 
         private async void BtnSaveHistory_Click(object? sender, EventArgs e)
         {
-            using var dialog = new SaveFileDialog
-            {
-                Title = "Mesaj Geçmişini Kaydet",
-                Filter = "Metin Dosyası (*.txt)|*.txt|Günlük Dosyası (*.log)|*.log|Tüm Dosyalar (*.*)|*.*",
-                FileName = $"sohbet-gecmisi-{DateTime.Now:yyyyMMdd-HHmmss}.txt"
-            };
-
-            if (dialog.ShowDialog(this) != DialogResult.OK)
-                return;
-
             try
             {
+                using var dialog = new SaveFileDialog
+                {
+                    Title = "Mesaj Geçmişini Kaydet",
+                    Filter = "Metin Dosyası (*.txt)|*.txt|Günlük Dosyası (*.log)|*.log|Tüm Dosyalar (*.*)|*.*",
+                    FileName = $"sohbet-gecmisi-{DateTime.Now:yyyyMMdd-HHmmss}.txt"
+                };
+
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
                 string title = string.IsNullOrWhiteSpace(_client.Username)
                     ? "Sohbet Mesaj Geçmişi"
                     : $"Sohbet Mesaj Geçmişi ({_client.Username})";
@@ -508,67 +564,79 @@ namespace ChatApp
             }
             catch (Exception ex)
             {
+                AppendSystemLine($"[HATA] Mesaj geçmişi kaydedilemedi: {ex.Message}");
                 MessageBox.Show($"Mesaj geçmişi kaydedilemedi:\n{ex.Message}", "Dosya Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private void ChkAutoSave_CheckedChanged(object? sender, EventArgs e)
         {
-            if (_chkAutoSave.Checked)
+            try
             {
-                using var dialog = new SaveFileDialog
+                if (_chkAutoSave.Checked)
                 {
-                    Title = "Otomatik Kayıt Dosyasını Seçin",
-                    Filter = "Metin Dosyası (*.txt)|*.txt|Günlük Dosyası (*.log)|*.log",
-                    FileName = $"otomatik-sohbet-{DateTime.Now:yyyyMMdd-HHmmss}.txt"
-                };
+                    using var dialog = new SaveFileDialog
+                    {
+                        Title = "Otomatik Kayıt Dosyasını Seçin",
+                        Filter = "Metin Dosyası (*.txt)|*.txt|Günlük Dosyası (*.log)|*.log",
+                        FileName = $"otomatik-sohbet-{DateTime.Now:yyyyMMdd-HHmmss}.txt"
+                    };
 
-                if (dialog.ShowDialog(this) != DialogResult.OK)
-                {
-                    _chkAutoSave.CheckedChanged -= ChkAutoSave_CheckedChanged;
-                    _chkAutoSave.Checked = false;
-                    _chkAutoSave.CheckedChanged += ChkAutoSave_CheckedChanged;
-                    return;
-                }
+                    if (dialog.ShowDialog(this) != DialogResult.OK)
+                    {
+                        ResetAutoSaveCheckbox();
+                        return;
+                    }
 
-                try
-                {
                     _history.EnableAutoSave(dialog.FileName, $"Otomatik Sohbet Kaydı ({_client.Username})");
                     AppendSystemLine($"[SİSTEM] Otomatik kayıt etkinleştirildi: {dialog.FileName}");
                 }
-                catch (Exception ex)
+                else
                 {
-                    _chkAutoSave.CheckedChanged -= ChkAutoSave_CheckedChanged;
-                    _chkAutoSave.Checked = false;
-                    _chkAutoSave.CheckedChanged += ChkAutoSave_CheckedChanged;
-                    MessageBox.Show($"Otomatik kayıt başlatılamadı:\n{ex.Message}", "Dosya Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    _history.DisableAutoSave();
+                    AppendSystemLine("[SİSTEM] Otomatik kayıt kapatıldı.");
                 }
             }
-            else
+            catch (Exception ex)
             {
-                _history.DisableAutoSave();
-                AppendSystemLine("[SİSTEM] Otomatik kayıt kapatıldı.");
+                ResetAutoSaveCheckbox();
+                AppendSystemLine($"[HATA] Otomatik kayıt ayarlanamadı: {ex.Message}");
+                MessageBox.Show($"Otomatik kayıt başlatılamadı:\n{ex.Message}", "Dosya Hatası", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private void ResetAutoSaveCheckbox()
+        {
+            _chkAutoSave.CheckedChanged -= ChkAutoSave_CheckedChanged;
+            _chkAutoSave.Checked = false;
+            _chkAutoSave.CheckedChanged += ChkAutoSave_CheckedChanged;
         }
 
         private void HandleIncomingMessage(ChatMessage msg)
         {
-            if (msg.Type == MessageType.UserList)
+            try
             {
-                UpdateOnlineUsersAndRooms(msg.Users ?? [], msg.Rooms ?? []);
-                return;
-            }
+                if (msg.Type == MessageType.UserList)
+                {
+                    UpdateOnlineUsersAndRooms(msg.Users ?? [], msg.Rooms ?? []);
+                    return;
+                }
 
-            if (msg.Type == MessageType.System && !string.IsNullOrWhiteSpace(msg.Room))
+                if (msg.Type == MessageType.System && !string.IsNullOrWhiteSpace(msg.Room))
+                {
+                    _cmbRoom.Text = msg.Room;
+                    _lblStatus.Text = $"Durum: Bağlı ({_client.Username} @ {_client.Host}:{_client.Port} | Oda: {msg.Room})";
+                }
+
+                string displayLine = msg.ToDisplayLine();
+                _history.AddEntry(displayLine);
+                _rtbMessages.AppendText(displayLine + Environment.NewLine);
+                _rtbMessages.ScrollToCaret();
+            }
+            catch (Exception ex)
             {
-                _cmbRoom.Text = msg.Room;
-                _lblStatus.Text = $"Durum: Bağlı ({_client.Username} @ {_client.Host}:{_client.Port} | Oda: {msg.Room})";
+                AppendSystemLine($"[HATA] Gelen mesaj ekrana yazılamadı: {ex.Message}");
             }
-
-            string displayLine = msg.ToDisplayLine();
-            _history.AddEntry(displayLine);
-            _rtbMessages.AppendText(displayLine + Environment.NewLine);
-            _rtbMessages.ScrollToCaret();
         }
 
         private void UpdateOnlineUsersAndRooms(List<string> users, List<string> rooms)
@@ -660,7 +728,11 @@ namespace ChatApp
                 _cmbRecipient.Items.Add(EveryoneTarget);
                 _cmbRecipient.SelectedIndex = 0;
 
-                if (!string.IsNullOrWhiteSpace(info) && info != "Bağlı değil" && info != "Bağlantı başarısız")
+                if (!string.IsNullOrWhiteSpace(info) &&
+                    info != "Bağlı değil" &&
+                    info != "Bağlantı başarısız" &&
+                    info != "Bağlantı reddedildi" &&
+                    info != "Bağlantı zaman aşımına uğradı")
                 {
                     AppendSystemLine($"[SİSTEM] {info}");
                 }
@@ -688,18 +760,36 @@ namespace ChatApp
 
             e.Cancel = true;
             _isClosing = true;
-            await DisconnectNowAsync();
+            try
+            {
+                await DisconnectNowAsync();
+            }
+            catch
+            {
+                // Pencere kapanışını engelleme.
+            }
             Close();
         }
 
         private void RunOnUi(Action action)
         {
-            if (IsDisposed)
+            if (IsDisposed || !IsHandleCreated)
                 return;
 
             if (InvokeRequired)
             {
-                try { BeginInvoke(action); } catch { }
+                try
+                {
+                    BeginInvoke(action);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Form kapatıldığı için UI güncellemesi atlandı.
+                }
+                catch (InvalidOperationException)
+                {
+                    // Form tanıtıcısı hazır değil veya kapatılıyor.
+                }
             }
             else
             {

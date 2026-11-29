@@ -30,7 +30,8 @@ namespace ChatServerApp
             if (IPAddress.TryParse(BindAddress.Trim(), out IPAddress? parsed))
                 return parsed;
 
-            return IPAddress.Any;
+            throw new FormatException(
+                $"JSON dosyasındaki BindAddress ('{BindAddress}') geçerli bir IP adresi değil. Örnek: '0.0.0.0' veya '127.0.0.1'.");
         }
 
         public List<string> GetNormalizedRooms()
@@ -53,20 +54,69 @@ namespace ChatServerApp
 
             if (!File.Exists(path))
             {
-                var defaultConfig = new ServerConfig();
-                defaultConfig.Save(path);
-                return defaultConfig;
+                try
+                {
+                    var defaultConfig = new ServerConfig();
+                    defaultConfig.Save(path);
+                    return defaultConfig;
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException($"Varsayılan yapılandırma dosyası oluşturulamadı ({path}): {ex.Message}", ex);
+                }
             }
 
-            string json = File.ReadAllText(path);
-            ServerConfig config = JsonSerializer.Deserialize<ServerConfig>(json, JsonOptions)
-                ?? throw new InvalidDataException($"Yapılandırma dosyası okunamadı: {path}");
+            string json;
+            try
+            {
+                json = File.ReadAllText(path);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new IOException($"Yapılandırma dosyasına erişim izni yok ({path}): {ex.Message}", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException($"Yapılandırma dosyası okunamadı ({path}): {ex.Message}", ex);
+            }
+            catch (Exception ex)
+            {
+                throw new IOException($"Yapılandırma dosyası okunurken beklenmeyen hata oluştu ({path}): {ex.Message}", ex);
+            }
+
+            ServerConfig config;
+            try
+            {
+                config = JsonSerializer.Deserialize<ServerConfig>(json, JsonOptions)
+                    ?? throw new InvalidDataException($"Yapılandırma dosyası boş veya geçersiz ({path}).");
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException(
+                    $"JSON yapılandırma dosyasında sözdizimi hatası var ({path}): {ex.Message}", ex);
+            }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException(
+                    $"Yapılandırma dosyası çözümlenemedi ({path}): {ex.Message}", ex);
+            }
+
+            // Validate fields read from JSON
+            _ = config.ResolveBindIpAddress();
 
             if (config.Port < 1 || config.Port > 65535)
-                throw new ArgumentOutOfRangeException(nameof(config.Port), "JSON dosyasındaki Port değeri 1-65535 arasında olmalıdır.");
+                throw new ArgumentOutOfRangeException(
+                    nameof(config.Port),
+                    $"JSON dosyasındaki Port değeri ({config.Port}) geçersiz. 1 ile 65535 arasında olmalıdır.");
 
             if (config.MaxClients < 1)
-                throw new ArgumentOutOfRangeException(nameof(config.MaxClients), "JSON dosyasındaki MaxClients değeri en az 1 olmalıdır.");
+                throw new ArgumentOutOfRangeException(
+                    nameof(config.MaxClients),
+                    $"JSON dosyasındaki MaxClients değeri ({config.MaxClients}) geçersiz. En az 1 olmalıdır.");
 
             config.DefaultRooms = config.GetNormalizedRooms();
             return config;
@@ -75,8 +125,31 @@ namespace ChatServerApp
         public void Save(string? configPath = null)
         {
             string path = configPath ?? DefaultConfigPath;
-            string json = JsonSerializer.Serialize(this, JsonOptions);
-            File.WriteAllText(path, json);
+            try
+            {
+                string? directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrWhiteSpace(directory) && !Directory.Exists(directory))
+                    Directory.CreateDirectory(directory);
+
+                string json = JsonSerializer.Serialize(this, JsonOptions);
+                File.WriteAllText(path, json);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new IOException($"Yapılandırma dosyasına yazma izni yok ({path}): {ex.Message}", ex);
+            }
+            catch (DirectoryNotFoundException ex)
+            {
+                throw new IOException($"Yapılandırma klasörü bulunamadı ({path}): {ex.Message}", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException($"Yapılandırma dosyası kaydedilemedi ({path}): {ex.Message}", ex);
+            }
+            catch (Exception ex)
+            {
+                throw new IOException($"Yapılandırma dosyası kaydedilirken beklenmeyen hata oluştu ({path}): {ex.Message}", ex);
+            }
         }
     }
 }
