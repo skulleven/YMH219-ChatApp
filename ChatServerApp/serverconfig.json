@@ -7,7 +7,6 @@
     "#sohbet"
   ],
   "MaxClients": 50,
-  "AutoStart": true,
   "SaveLogsToFile": false,
   "LogFilePath": "server-logs.txt"
 }

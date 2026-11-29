@@ -10,7 +10,6 @@ namespace ChatServerApp
         public int Port { get; set; } = 5000;
         public List<string> DefaultRooms { get; set; } = ["#genel", "#yazilim", "#sohbet"];
         public int MaxClients { get; set; } = 50;
-        public bool AutoStart { get; set; } = true;
         public bool SaveLogsToFile { get; set; } = false;
         public string LogFilePath { get; set; } = "server-logs.txt";
 
@@ -59,26 +58,18 @@ namespace ChatServerApp
                 return defaultConfig;
             }
 
-            try
-            {
-                string json = File.ReadAllText(path);
-                ServerConfig? config = JsonSerializer.Deserialize<ServerConfig>(json, JsonOptions);
-                if (config is null)
-                    return new ServerConfig();
+            string json = File.ReadAllText(path);
+            ServerConfig config = JsonSerializer.Deserialize<ServerConfig>(json, JsonOptions)
+                ?? throw new InvalidDataException($"Yapılandırma dosyası okunamadı: {path}");
 
-                if (config.Port < 1 || config.Port > 65535)
-                    config.Port = 5000;
+            if (config.Port < 1 || config.Port > 65535)
+                throw new ArgumentOutOfRangeException(nameof(config.Port), "JSON dosyasındaki Port değeri 1-65535 arasında olmalıdır.");
 
-                if (config.MaxClients < 1)
-                    config.MaxClients = 50;
+            if (config.MaxClients < 1)
+                throw new ArgumentOutOfRangeException(nameof(config.MaxClients), "JSON dosyasındaki MaxClients değeri en az 1 olmalıdır.");
 
-                config.DefaultRooms = config.GetNormalizedRooms();
-                return config;
-            }
-            catch
-            {
-                return new ServerConfig();
-            }
+            config.DefaultRooms = config.GetNormalizedRooms();
+            return config;
         }
 
         public void Save(string? configPath = null)

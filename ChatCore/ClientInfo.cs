@@ -13,3 +13,4 @@ namespace ChatCore
         public string ConnectedAtDisplay => ConnectedAt.ToString("HH:mm:ss");
     }
 }
+
