@@ -1,0 +1,13 @@
+{
+  "BindAddress": "0.0.0.0",
+  "Port": 5000,
+  "DefaultRooms": [
+    "#genel",
+    "#yazilim",
+    "#sohbet"
+  ],
+  "MaxClients": 50,
+  "AutoStart": true,
+  "SaveLogsToFile": false,
+  "LogFilePath": "server-logs.txt"
+}
